@@ -130,7 +130,8 @@ func gatherCacheStats(repoDir string) (totalCacheSize float64, totalPackageCount
 }
 
 // errNotFound marks request errors that must surface as 404: malformed
-// request paths and repos missing from the config. Everything else (upstream
+// request paths, repos missing from the config and files that every mirror
+// reports as 404. Everything else (upstream outages, TLS or connection
 // failures, disk errors) is a server-side problem and must not masquerade as
 // "no such file", both for pacman and for whoever reads the logs.
 var errNotFound = errors.New("not found")
