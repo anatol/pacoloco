@@ -22,18 +22,38 @@ func TestMain(m *testing.M) {
 
 // TestHandlerStatusCodes verifies that only genuinely missing resources are
 // reported as 404: upstream and internal failures used to be masked as 404
-// too, which made every production incident look like a missing file.
+// too, which made every production incident look like a missing file. A file
+// that every mirror reports as 404 is genuinely missing, so it stays a 404;
+// a 404 next to a failing mirror is not conclusive and stays a 500.
 func TestHandlerStatusCodes(t *testing.T) {
-	mirror := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.WriteHeader(http.StatusInternalServerError)
+	status := func(code int) string {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(code)
+		}))
+		t.Cleanup(s.Close)
+		return s.URL
+	}
+	failing := status(http.StatusInternalServerError)
+	missing := status(http.StatusNotFound)
+	unavailable := status(http.StatusServiceUnavailable)
+	serving := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "4")
+		_, _ = w.Write([]byte("data"))
 	}))
-	defer mirror.Close()
+	t.Cleanup(serving.Close)
 
 	config = &Config{
 		CacheDir:        t.TempDir(),
 		Port:            -1,
 		DownloadTimeout: 10,
-		Repos:           map[string]*Repo{"good-repo": {URL: mirror.URL}},
+		Repos: map[string]*Repo{
+			"good-repo":     {URL: failing},
+			"missing":       {URL: missing},
+			"all-missing":   {URLs: []string{missing, missing}},
+			"missing-then":  {URLs: []string{missing, unavailable}},
+			"then-missing":  {URLs: []string{unavailable, missing}},
+			"missing-found": {URLs: []string{missing, serving.URL}},
+		},
 	}
 
 	cases := []struct {
@@ -44,6 +64,13 @@ func TestHandlerStatusCodes(t *testing.T) {
 		{"malformed path", "/repo/", http.StatusNotFound},
 		{"unknown repo", "/repo/nope/test-1-1-any.pkg.tar.zst", http.StatusNotFound},
 		{"upstream failure", "/repo/good-repo/test-1-1-any.pkg.tar.zst", http.StatusInternalServerError},
+		{"upstream 404", "/repo/missing/test-1-1-any.pkg.tar.zst", http.StatusNotFound},
+		{"upstream 404 for signature", "/repo/missing/test-1-1-any.pkg.tar.zst.sig", http.StatusNotFound},
+		{"upstream 404 for database", "/repo/missing/test.db", http.StatusNotFound},
+		{"every mirror 404", "/repo/all-missing/test-1-1-any.pkg.tar.zst", http.StatusNotFound},
+		{"404 then outage", "/repo/missing-then/test-1-1-any.pkg.tar.zst", http.StatusInternalServerError},
+		{"outage then 404", "/repo/then-missing/test-1-1-any.pkg.tar.zst", http.StatusInternalServerError},
+		{"404 then found", "/repo/missing-found/test-1-1-any.pkg.tar.zst", http.StatusOK},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

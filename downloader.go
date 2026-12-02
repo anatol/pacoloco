@@ -94,6 +94,7 @@ func (d *Downloader) download() error {
 		proxyURL, _ = url.Parse(d.repo.HttpProxy)
 	}
 
+	allNotFound := true
 	for _, u := range urls {
 		err := d.downloadFromUpstream(u, proxyURL)
 		if err != nil {
@@ -103,6 +104,7 @@ func (d *Downloader) download() error {
 				// either, so stop here and stay quiet.
 				return nil
 			}
+			allNotFound = allNotFound && errors.Is(err, errNotFound)
 			log.Printf("unable to download file %v: %v", d.key, err)
 			if d.eventDataReceivedSize > 0 {
 				return err // the next mirror would append its file to the partial one
@@ -110,6 +112,9 @@ func (d *Downloader) download() error {
 			continue // try next mirror
 		}
 		return nil
+	}
+	if allNotFound {
+		return fmt.Errorf("%w: unable to download file %v", errNotFound, d.key)
 	}
 	return fmt.Errorf("unable to download file %v", d.key)
 }
@@ -190,7 +195,10 @@ func (d *Downloader) downloadFromUpstream(repoURL string, proxyURL *url.URL) err
 		if strings.HasSuffix(d.urlPath, ".db.sig") {
 			return errSignatureNotFound
 		}
-		return fmt.Errorf("unable to download url %s, status code is %d", upstreamURL, resp.StatusCode)
+		// The mirror positively says the file does not exist. Mark it so the
+		// handler can answer 404 once every mirror agrees; a 404 next to a
+		// mirror outage stays a 500 because the file may well exist.
+		return fmt.Errorf("%w: unable to download url %s, status code is %d", errNotFound, upstreamURL, resp.StatusCode)
 	default:
 		return fmt.Errorf("unable to download url %s, status code is %d", upstreamURL, resp.StatusCode)
 	}
