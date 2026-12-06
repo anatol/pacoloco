@@ -29,6 +29,11 @@ var (
 // in tests).
 var downloadStallTimeout = time.Minute
 
+// Cached mutable files can be served stale while their background
+// revalidation continues. Keep this below pacman's 10-second low-speed
+// timeout so a stalled mirror does not make a local sync fail first.
+var cacheRevalidationTimeout = 5 * time.Second
+
 // errSignatureNotFound reports that an upstream has no signature for a
 // database file. Arch Linux does not sign its repository databases
 // (https://wiki.archlinux.org/title/DeveloperWiki:Repo_DB_Signing), so a
@@ -297,26 +302,72 @@ func getDownloadReader(f *RequestedFile) (time.Time, io.ReadSeekCloser, error) {
 		return time.Time{}, nil, nil
 	}
 
-	// otherwise wait till metadata is received so we can check the server file modification time
+	// Otherwise wait until the upstream response is usable. A cached mutable
+	// file gets a short grace period for revalidation; if the mirror has not
+	// produced headers or its first body bytes by then, serve the cached copy
+	// while the Downloader keeps refreshing it. Without this fallback a stalled
+	// upstream holds pacman's request past its own low-speed timeout even though
+	// a complete cached database is available.
+	serveStaleOnTimeout := forceCheckAtServer(f.fileName) && f.cachedFileExists()
+	var timedOut bool
+	var timeout *time.Timer
+	if serveStaleOnTimeout {
+		timeout = time.AfterFunc(cacheRevalidationTimeout, func() {
+			d.eventCond.L.Lock()
+			timedOut = true
+			d.eventCond.Broadcast()
+			d.eventCond.L.Unlock()
+		})
+		defer timeout.Stop()
+	}
+
 	d.eventCond.L.Lock()
-	for !(d.eventMetadataReceived || d.eventDone || d.eventNotModified) {
+	for {
+		if d.eventNotModified || d.eventDone {
+			break
+		}
+		if d.eventMetadataReceived && (!serveStaleOnTimeout || d.eventDataReceivedSize > 0) {
+			break
+		}
+		if timedOut && serveStaleOnTimeout && d.eventDataReceivedSize == 0 {
+			d.eventCond.L.Unlock()
+			if f.cachedFileExists() {
+				d.decrementUsage()
+				return time.Time{}, nil, nil
+			}
+			d.eventCond.L.Lock()
+		}
 		d.eventCond.Wait()
 	}
+	// Snapshot the completion metadata under the condition lock. The download
+	// goroutine may finish as soon as this lock is released; reading these
+	// fields afterward races with its final status update.
+	eventNotModified := d.eventNotModified
+	eventDone := d.eventDone
+	eventError := d.eventError
+	eventMetadataReceived := d.eventMetadataReceived
+	modificationTime := d.modificationTime
 	d.eventCond.L.Unlock()
 
-	if d.eventNotModified {
+	if eventNotModified {
 		// serve file from the local cache
 		d.decrementUsage() // usage of 'd' ends here
 		return time.Time{}, nil, nil
 	}
+	if eventDone && eventError != nil && f.cachedFileExists() {
+		// A failed revalidation may have received partial response metadata or
+		// body bytes. Discard that incomplete response and retain the last known
+		// good cache entry rather than sending a corrupt database to pacman.
+		d.decrementUsage()
+		return time.Time{}, nil, nil
+	}
 
-	if d.eventMetadataReceived {
-		modTime := d.modificationTime
+	if eventMetadataReceived {
 		r := &DownloadReader{
 			downloader: d,
 		}
 
-		return modTime, r, nil
+		return modificationTime, r, nil
 	}
 
 	// we are done downloading without correctly received metadata, it is an error
@@ -326,7 +377,7 @@ func getDownloadReader(f *RequestedFile) (time.Time, io.ReadSeekCloser, error) {
 	if f.cachedFileExists() {
 		return time.Time{}, nil, nil
 	}
-	return time.Time{}, nil, d.eventError
+	return time.Time{}, nil, eventError
 }
 
 type DownloadReader struct {

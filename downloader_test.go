@@ -183,6 +183,76 @@ func TestDownloadNotModified(t *testing.T) {
 	require.Equal(t, http.StatusOK, w.Code)
 }
 
+// TestCachedDatabaseServedWhileUpstreamStalls is a regression test for a slow
+// local sync: revalidating a cached .db used to block until the upstream
+// request timed out, even though pacman gives up after ten seconds without
+// receiving data. A cached copy should be returned after the short grace
+// period while the same Downloader continues its background refresh.
+func TestCachedDatabaseServedWhileUpstreamStalls(t *testing.T) {
+	oldContent := "cached database"
+	newContent := "refreshed database"
+	requestStarted := make(chan struct{})
+	releaseUpstream := make(chan struct{})
+	var releaseOnce sync.Once
+	release := func() { releaseOnce.Do(func() { close(releaseUpstream) }) }
+	t.Cleanup(release)
+
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		close(requestStarted)
+		<-releaseUpstream // stall before headers, as a slow or unreachable mirror can
+		w.Header().Set("Content-Length", strconv.Itoa(len(newContent)))
+		w.Header().Set("Last-Modified", time.Now().UTC().Format(http.TimeFormat))
+		_, _ = w.Write([]byte(newContent))
+	}))
+	defer upstream.Close()
+
+	oldTimeout := cacheRevalidationTimeout
+	cacheRevalidationTimeout = 50 * time.Millisecond
+	defer func() { cacheRevalidationTimeout = oldTimeout }()
+
+	cacheDir := t.TempDir()
+	cacheFile := filepath.Join(cacheDir, "pkgs", "stale-repo", "core.db")
+	require.NoError(t, os.MkdirAll(filepath.Dir(cacheFile), 0o755))
+	require.NoError(t, os.WriteFile(cacheFile, []byte(oldContent), 0o644))
+	config = &Config{
+		CacheDir: cacheDir,
+		Repos:    map[string]*Repo{"stale-repo": {URL: upstream.URL}},
+	}
+
+	type response struct {
+		w   *httptest.ResponseRecorder
+		err error
+	}
+	done := make(chan response, 1)
+	go func() {
+		w := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodGet, "/repo/stale-repo/core.db", nil)
+		done <- response{w: w, err: handleRequest(w, req)}
+	}()
+
+	select {
+	case <-requestStarted:
+	case <-time.After(time.Second):
+		t.Fatal("upstream request did not start")
+	}
+
+	select {
+	case got := <-done:
+		require.NoError(t, got.err)
+		require.Equal(t, oldContent, got.w.Body.String(), "the stalled revalidation should serve the cached database")
+	case <-time.After(time.Second):
+		t.Fatal("cached database was not served within the revalidation grace period")
+	}
+
+	// Returning stale data must not cancel the shared refresh; when upstream
+	// becomes available, its response still replaces the cached database.
+	release()
+	require.Eventually(t, func() bool {
+		data, err := os.ReadFile(cacheFile)
+		return err == nil && string(data) == newContent
+	}, time.Second, 10*time.Millisecond, "background refresh should update the cache")
+}
+
 // TestConcurrentForceCheckRequests is a regression test for a race in the
 // Downloader lifecycle: releasing the last reference used to decide on
 // cleanup outside downloadersMutex, so a client attaching to the Downloader
