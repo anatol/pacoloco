@@ -23,5 +23,8 @@ repos:
 #  ttl_unaccessed_in_days: 30  ## defaults to 30, set it to a higher value than the number of consecutive days you don't update your systems
     ## It deletes and stops prefetching packages (and db links) when not downloaded after "ttl_unaccessed_in_days" days that it has been updated.
 #  ttl_unupdated_in_days: 300 ## defaults to 300, it deletes and stops prefetching packages which haven't been either updated upstream or requested for "ttl_unupdated_in_days".
+# webhook: ## optional section, requires prefetch; POSTs a JSON summary after every prefetch run which updated something or hit an error
+#  url: http://localhost:8080/hooks/pacoloco ## webhook endpoint receiving the JSON POST
+#  # secret: hunter2 ## if set, an X-Signature-256 header carrying an HMAC-SHA256 of the body ("sha256=<hex>", GitHub-style) is added, so the receiver can verify the sender
 # http_proxy: http://proxy.company.com:8888 ## Enable this if you have pacoloco running behind a proxy
 # user_agent: Pacoloco/1.2

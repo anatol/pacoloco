@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -219,21 +220,30 @@ func cleanPrefetchDB() {
 }
 
 // This calls the actual prefetching process, should be called once the db had been cleaned
-func prefetchAllPkgs() {
+func prefetchAllPkgs() *PrefetchRunResult {
+	result := &PrefetchRunResult{Status: "success"}
+	start := time.Now()
 	updateMirrorsDbs()
 	defer deleteMirrorPkgsTable()
 	pkgs, err := getPkgsToUpdate()
 	if err != nil {
 		log.Printf("Prefetching failed: %v. Are you sure you had something to prefetch?", err)
-		return
+		result.Status = "error"
+		result.Errors = append(result.Errors, err.Error())
+		result.Duration = time.Since(start)
+		return result
 	}
 	for _, p := range pkgs {
 		pkg := getPackage(p.PackageName, p.Arch, p.RepoName)
 		urls := p.getDownloadURLs()
 		var failed []string
+		pkgFailed := false
 		for _, url := range urls {
 			if err := prefetchRequest(url, ""); err != nil {
 				failed = append(failed, fmt.Sprintf("Failed to prefetch package at %v because %v", url, err))
+				if !strings.HasSuffix(url, ".sig") {
+					pkgFailed = true // signatures are optional, the package file itself is not
+				}
 				continue
 			}
 			purgePkgIfExists(&pkg) // delete the old package
@@ -241,14 +251,24 @@ func prefetchAllPkgs() {
 				log.Printf("Successfully prefetched %v-%v signature", p.PackageName, p.Arch)
 			} else {
 				log.Printf("Successfully prefetched %v-%v package", p.PackageName, p.Arch)
+				entry := newWebhookPackage(p.RepoName, path.Base(url), p.PackageName, p.Arch)
+				result.Packages = append(result.Packages, entry)
+				result.Bytes += entry.Size
 			}
 		}
+		if pkgFailed {
+			result.Failed++
+			result.Status = "error"
+		}
+		result.Errors = append(result.Errors, failed...)
 		if len(urls)-len(failed) < 2 { // If less than 2 packages succeeded in being downloaded, show error messages
 			for _, msg := range failed {
 				log.Println(msg)
 			}
 		}
 	}
+	result.Duration = time.Since(start)
+	return result
 }
 
 // the prefetching routine
@@ -262,7 +282,8 @@ func prefetchPackages() {
 	cleanPrefetchDB()
 	// prefetch all Packages
 	log.Printf("Starting prefetching packages...")
-	prefetchAllPkgs()
+	result := prefetchAllPkgs()
+	sendPrefetchWebhook(result)
 	log.Printf("Finished prefetching packages!")
 	log.Printf("Finished prefetching routine!")
 }

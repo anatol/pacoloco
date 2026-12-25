@@ -57,6 +57,40 @@ Optional section. When present, enables package prefetching.
 - Both TTL values must be positive.
 - The `cron` expression must be valid per the [gorhill/cronexpr](https://github.com/gorhill/cronexpr#implementation) specification.
 
+## Webhook Notification Configuration (`webhook`)
+
+Optional section. Requires the `prefetch` section, because notifications are sent after prefetch runs. After every run which updated at least one package or hit at least one error, a JSON summary is POSTed to `url`. Runs without updates and without errors are not reported.
+
+| Option | Type | Description |
+|--------|------|-------------|
+| `url` | string | Webhook endpoint receiving the JSON POST. Must use the `http` or `https` scheme. |
+| `secret` | string | Optional shared secret. When set, an `X-Signature-256` header carrying an HMAC-SHA256 of the request body is added, in the GitHub-style `sha256=<hex>` format, so the receiver can verify the sender. |
+
+The payload looks like this (field names are stable and meant for generic webhook routers):
+
+```json
+{
+  "event": "prefetch",
+  "timestamp": "2026-12-26T03:00:00Z",
+  "status": "success",
+  "updated": 2,
+  "failed": 0,
+  "downloaded_bytes": 92345678,
+  "duration_seconds": 11.2,
+  "packages": [
+    {"name": "linux", "version": "6.18.arch-1", "arch": "x86_64", "repo": "archlinux", "size": 78000000},
+    {"name": "vim", "version": "9.2.0000-1", "arch": "x86_64", "repo": "archlinux", "size": 2100000}
+  ]
+}
+```
+
+`status` is `success` when every download succeeded and `error` when at least one package file or the prefetch bookkeeping failed; failed runs also carry an `errors` array (capped at 20 entries). Delivery is fire-and-forget with a 10 second timeout: notification errors are logged, never fatal.
+
+### Validation
+
+- The `prefetch` section must be enabled as well, otherwise the config is rejected.
+- `url` is required and must be a valid `http`/`https` URL.
+
 ## TLS Configuration (`tls`)
 
 Optional section. Both fields are required when the section is present.
@@ -95,6 +129,10 @@ prefetch:
   cron: "0 0 3 * * * *"       # every day at 3:00 AM
   ttl_unaccessed_in_days: 30
   ttl_unupdated_in_days: 200
+
+webhook:
+  url: http://localhost:8080/hooks/pacoloco
+  secret: hunter2             # optional, adds an X-Signature-256 header
 
 tls:
   cert: /etc/pacoloco/cert.pem
