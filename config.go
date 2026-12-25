@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sync"
@@ -41,6 +42,11 @@ type Tls struct {
 	Key         string `yaml:"key"`
 }
 
+type Webhook struct {
+	URL    string `yaml:"url"`
+	Secret string `yaml:"secret"`
+}
+
 type Config struct {
 	CacheDir        string           `yaml:"cache_dir"`
 	DBPath          string           `yaml:"db_path"`
@@ -50,6 +56,7 @@ type Config struct {
 	PurgeFilesAfter int              `yaml:"purge_files_after"`
 	DownloadTimeout int              `yaml:"download_timeout"`
 	Prefetch        *RefreshPeriod   `yaml:"prefetch"`
+	Webhook         *Webhook         `yaml:"webhook"`
 	HttpProxy       string           `yaml:"http_proxy"`
 	UserAgent       string           `yaml:"user_agent"`
 	LogTimestamp    bool             `yaml:"set_timestamp_to_logs"`
@@ -122,6 +129,23 @@ func parseConfig(raw []byte) (*Config, error) {
 		}
 		if _, err := cronexpr.Parse(result.Prefetch.Cron); err != nil {
 			return nil, fmt.Errorf("invalid cron string (if you don't know how to compose them, there are many online utilities for doing so). Please check https://github.com/gorhill/cronexpr#implementation for documentation")
+		}
+	}
+
+	// validate Webhook config
+	if result.Webhook != nil {
+		if result.Prefetch == nil {
+			return nil, fmt.Errorf("'webhook' notifications are sent after prefetch runs, please enable the 'prefetch' section as well")
+		}
+		if result.Webhook.URL == "" {
+			return nil, fmt.Errorf("'webhook' section requires a 'url' parameter")
+		}
+		webhookURL, err := url.Parse(result.Webhook.URL)
+		if err != nil {
+			return nil, fmt.Errorf("invalid webhook url '%v': %v", result.Webhook.URL, err)
+		}
+		if webhookURL.Scheme != "http" && webhookURL.Scheme != "https" {
+			return nil, fmt.Errorf("webhook url '%v' must use the http or https scheme", result.Webhook.URL)
 		}
 	}
 

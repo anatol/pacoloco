@@ -163,6 +163,7 @@ prefetch: # optional section, add it if you want to enable prefetching
 * `user_agent` user agent used to fetch the files from repositories. Default value is `Pacoloco/1.2`.
 * The `tls` section allows to enable tls encryption for the server. Both, the `key` and the `cert`ificate have to be provided and readable.
 * The `prefetch` section allows to enable packages prefetching. Comment it out to disable it.
+* The optional `webhook` section (requires `prefetch`) POSTs a JSON summary to an URL after every prefetch run which updated packages or hit errors. Runs without updates stay quiet. See [docs/configuration.md](docs/configuration.md).
 * To test out if the cron value does what you'd expect to do, check cronexpr [implementation](https://github.com/gorhill/cronexpr#implementation) or [test it](https://play.golang.org/p/IK2hrIV7tUk)
 * For what regards `mirrorlist`, be sure that pacoloco itself is NOT included in the chosen `mirrorlist` file. It can be integrated with reflector too, either by changing reflector's output path or by including pacoloco directly for standard repos in `/etc/pacman.conf` (e.g. adding a `Server=...` entry or a custom mirrorlist file which includes only pacoloco URL).
 
